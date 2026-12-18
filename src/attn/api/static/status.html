@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Attention Agent · 实时状态</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --mute:#6b7280; --line:#e5e7eb;
+          --normal:#16a34a; --scattered:#d97706; --overload:#dc2626; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 20px; background:var(--card);
+           border-bottom:1px solid var(--line); position:sticky; top:0; z-index:1; }
+  h1 { font-size:16px; margin:0; }
+  .pill { padding:4px 14px; border-radius:999px; color:#fff; font-weight:600; }
+  .normal { background:var(--normal); } .scattered { background:var(--scattered); } .overload { background:var(--overload); }
+  .dim { color:var(--mute); } .conn { margin-left:auto; font-size:12px; }
+  main { display:grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap:16px; padding:16px 20px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; overflow:auto; }
+  section.wide { grid-column: 1 / -1; }
+  h2 { font-size:13px; margin:0 0 8px; color:var(--mute); font-weight:600; letter-spacing:.02em; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mute); font-weight:500; }
+  td.num { text-align:right; font-variant-numeric: tabular-nums; }
+  .on { color:var(--overload); font-weight:600; } .off { color:var(--mute); }
+  .tag { display:inline-block; padding:0 6px; border-radius:4px; font-size:12px; background:#eef2ff; color:#3730a3; margin-right:4px; }
+  .tag.warn { background:#fef3c7; color:#92400e; } .tag.bad { background:#fee2e2; color:#991b1b; }
+  .tag.ok { background:#dcfce7; color:#166534; }
+  .kv { display:grid; grid-template-columns: 120px 1fr; gap:2px 12px; }
+  .kv div:nth-child(odd) { color:var(--mute); }
+  .alert { padding:10px 12px; border-radius:8px; background:#fee2e2; color:#7f1d1d; font-weight:600; }
+  .empty { color:var(--mute); font-style:italic; }
+  .lvl0 { color:var(--mute); } .lvl1 { color:var(--scattered); } .lvl2 { color:var(--overload); font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Attention Agent · 实时状态</h1>
+  <span id="pill" class="pill normal">…</span>
+  <span id="summary" class="dim"></span>
+  <span id="conn" class="conn dim">连接中…</span>
+</header>
+<main>
+  <section>
+    <h2>前台当前识别</h2>
+    <div id="fg" class="kv"></div>
+  </section>
+  <section>
+    <h2>灵动岛现在会说</h2>
+    <div id="alert"></div>
+    <h2 style="margin-top:12px">状态</h2>
+    <div id="misc" class="kv"></div>
+  </section>
+  <section class="wide">
+    <h2>活跃对话（最近 15 分钟有消息或 AI 在跑）</h2>
+    <div id="lines"></div>
+  </section>
+  <section class="wide">
+    <h2>信号的当前值</h2>
+    <div id="signals"></div>
+  </section>
+  <section>
+    <h2>最近的触发记录</h2>
+    <div id="triggers"></div>
+  </section>
+  <section class="wide">
+    <h2>采集器</h2>
+    <div id="collect"></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const COLOR = { normal: "正常", scattered: "偏散", overload: "过载" };
+const KIND = { round_robin: "轮流发不看", too_many_lines: "对话太多" };
+const WHY = { focus: "只有一个对话，不提醒", cooldown: "冷却中", muted: "免打扰", startup: "刚启动，只记录" };
+const LEVEL = { 0: "0 记录", 1: "1 变色", 2: "2 提醒", 3: "3 桦截" };
+const SOURCE = { hooks: "Claude hook", transcripts: "Claude transcript", codex: "Codex rollout", git: "git" };
+const MATCH = { session: "会话", project: "项目", app: "仅应用" };
+const SEG = { engaged: "投入", idle: "闲置", outside: "范围外" };
+let rules = null;
+
+function esc(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function clock(ms) {
+  if (!ms) return "—";
+  const d = new Date(ms);
+  return d.toLocaleTimeString("zh-CN", { hour12: false });
+}
+function ago(ms, now) {
+  if (!ms) return "—";
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  return s < 60 ? `${s} 秒前` : s < 3600 ? `${Math.floor(s / 60)} 分前` : `${Math.floor(s / 3600)} 小时前`;
+}
+function kv(pairs) {
+  return pairs.map(([k, v]) => `<div>${esc(k)}</div><div>${v}</div>`).join("");
+}
+function table(head, rows, empty) {
+  if (!rows.length) return `<div class="empty">${esc(empty)}</div>`;
+  return `<table><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>`
+    + `<tbody>${rows.map((r) => `<tr>${r.join("")}</tr>`).join("")}</tbody></table>`;
+}
+const td = (v, cls = "") => `<td class="${cls}">${v}</td>`;
+const onoff = (b) => b ? `<span class="on">● 触发</span>` : `<span class="off">○ 未触发</span>`;
+
+function labelFor(state, sid) {
+  if (!sid) return "—";
+  const line = (state.lines || []).find((l) => l.session_id === sid);
+  return line ? esc(line.label) : esc(sid.slice(0, 8));
+}
+
+function render(state) {
+  const now = state.ts || Date.now();
+  const color = state.color || "normal";
+  $("pill").className = `pill ${color}`;
+  $("pill").textContent = state.ready === false ? "等待第一轮…" : COLOR[color];
+  const c = state.counts || {};
+  $("summary").textContent = state.ready === false ? "" :
+    `${c.lines ?? 0} 个对话 · ${c.projects ?? 0} 个项目 · ${c.running ?? 0} 执行中`
+    + (state.main_project_id ? ` · 主线之外 ${c.off_main}` : "");
+
+  const fg = state.foreground;
+  $("fg").innerHTML = !fg ? `<div>采样</div><div class="empty">还没有前台采样（attnd 刚启动或采样线程没跑）</div>` : kv([
+    ["应用", esc(fg.app || "—")],
+    ["窗口标题", esc(fg.title || "（不记录）")],
+    ["识别为会话", fg.session_id ? `${labelFor(state, fg.session_id)} <span class="dim">${esc(fg.session_id.slice(0, 8))}</span>` : "—"],
+    ["匹配到", esc(MATCH[fg.match_level] || "—")],
+    ["片段类型", esc(SEG[fg.kind] || "—")],
+    ["无输入", fg.idle_s == null ? "—" : `${Math.round(fg.idle_s)} 秒（闲置阈值 ${fg.idle_threshold_s} 秒）`],
+    ["采样时间", `${clock(fg.ts)} <span class="dim">${ago(fg.ts, Date.now())}</span>`],
+  ]);
+
+  const a = state.alert;
+  $("alert").innerHTML = a ? `<div class="alert">${esc(a.text)}</div><div class="dim">${esc(KIND[a.kind] || a.kind)} · ${clock(a.ts)}</div>`
+    : `<div class="empty">现在没有要说的</div>`;
+  $("misc").innerHTML = kv([
+    ["监测", state.paused ? `<span class="on">已暂停</span>` : "运行中"],
+    ["免打扰", state.muted_until ? `到 ${clock(state.muted_until)}` : "关"],
+    ["今天主线", state.main_project_id ? esc(((state.projects || []).find((p) => p.project_id === state.main_project_id) || {}).name || `项目 ${state.main_project_id}`) : "未选"],
+    ["状态时间", clock(state.ts)],
+  ]);
+
+  $("lines").innerHTML = table(["对话", "工具", "项目", "状态", "最近活动"],
+    (state.lines || []).map((l) => [
+      td(`${esc(l.label)} <span class="dim">${esc(l.session_id.slice(0, 8))}</span>`),
+      td(esc(l.tool || "—")),
+      td(esc(l.project || "未归类") + (l.main ? ` <span class="tag">主线</span>` : "")),
+      td(l.running ? `<span class="tag">执行中</span>` : "—"),
+      td(`${clock(l.last_activity)} <span class="dim">${ago(l.last_activity, now)}</span>`),
+    ]), "没有活跃对话");
+
+  const s = state.signals || {};
+  const rr = s.round_robin || {}, tm = s.too_many_lines || {};
+  const r = rules || {};
+  $("signals").innerHTML = table(["信号", "当前", "数值"], [
+    [td("轮流发不看"), td(onoff(rr.active)),
+     td(`没看就回的跳转 ${rr.unread_replies ?? 0} 次，涉及 ${(rr.sessions || []).map((x) => labelFor(state, x)).join("、") || "—"}`)],
+    [td("对话太多"), td(onoff(tm.active)),
+     td(`${tm.lines ?? 0} 个对话`)],
+  ], "");
+
+  $("triggers").innerHTML = table(["时间", "信号", "级别", "说明"],
+    (state.triggers || []).map((t) => [
+      td(clock(t.ts)), td(esc(KIND[t.kind] || t.kind)),
+      td(esc(LEVEL[t.level]) + (t.why ? `<div class="dim">${esc(WHY[t.why] || t.why)}</div>` : ""), `lvl${t.level}`),
+      td(esc(t.text)),
+    ]), "还没有触发过");
+
+  const src = (state.collect && state.collect.sources) || {};
+  $("collect").innerHTML = table(["来源", "最近轮询", "最近读到事件", "启动以来事件数"],
+    Object.keys(SOURCE).filter((k) => src[k]).map((k) => [
+      td(SOURCE[k]), td(ago(src[k].last_poll_at, Date.now())),
+      td(src[k].last_event_at ? `${clock(src[k].last_event_at)} <span class="dim">${ago(src[k].last_event_at, Date.now())}</span>` : "—"),
+      td(src[k].events, "num"),
+    ]), "采集器还没跑");
+}
+
+async function loadRules() {
+  try { rules = await (await fetch("/api/config/rules")).json(); } catch { rules = null; }
+}
+
+function connect() {
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => { $("conn").textContent = "已连接 · 实时"; loadRules(); };
+  ws.onmessage = (ev) => {
+    try { const msg = JSON.parse(ev.data); if (msg.type === "state") render(msg.data); } catch (e) { console.error(e); }
+  };
+  ws.onclose = () => { $("conn").textContent = "连接断开，2 秒后重连…（attnd 还在运行吗？）"; setTimeout(connect, 2000); };
+}
+loadRules().then(connect);
+setInterval(loadRules, 30000);
+</script>
+</body>
+</html>

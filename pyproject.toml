@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "attn"
+version = "0.1.0"
+description = "Attention Agent: local attention tracking for Claude Code and Codex sessions"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-cov>=5"]
+
+[project.gui-scripts]
+attnd = "attn.daemon:entry"
+
+[project.scripts]
+attn = "attn.cli:main"
+attn-hook = "attn.hook:entry"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+attn = ["api/static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["attn"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true

@@ -1,0 +1,135 @@
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #f3ede6;
+}
+
+.shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+}
+
+.capsule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  margin-top: 4px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(18, 16, 20, 0.92);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.capsule[data-connected="false"] {
+  opacity: 0.55;
+}
+
+.badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #ff8a3d;
+  color: #1a0e04;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+}
+
+.dot-offline {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #9a9a9a;
+}
+
+.card {
+  width: 300px;
+  max-height: 380px;
+  margin-top: 4px;
+  padding: 14px;
+  border-radius: 20px;
+  background: rgba(18, 16, 20, 0.94);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  -webkit-app-region: no-drag;
+}
+
+.card-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.card-headline {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+
+.card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12.5px;
+}
+
+.card-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-empty {
+  padding: 10px 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: #a8a2a0;
+}
+
+.tag {
+  flex-shrink: 0;
+  margin-left: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 138, 61, 0.18);
+  color: #ff9f5a;
+  font-size: 10.5px;
+  font-weight: 600;
+}

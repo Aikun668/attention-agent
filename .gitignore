@@ -1,0 +1,33 @@
+# data
+*.db
+*.sqlite
+*.sqlite3
+data/
+logs/
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# node
+node_modules/
+dist/
+
+# env
+.env
+.env.*
+
+# os / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/settings.local.json
+
+# test artifacts
+.coverage
+htmlcov/
+.pytest_cache/
+*.egg-info/
