@@ -1,31 +1,24 @@
-import { motion } from "motion/react";
 import { Mascot } from "./Mascot";
 
-type Props = {
-  running: number;
-  connected: boolean;
-  onClick: () => void;
-};
-
-/** Collapsed pill: mascot + a running-count badge once something is active. */
-export function Capsule({ running, connected, onClick }: Props) {
-  const busy = connected && running > 0;
+export function Chevron({ up = false }: { up?: boolean }) {
   return (
-    <motion.button
-      type="button"
-      className="capsule"
-      layout
-      onClick={onClick}
-      whileTap={{ scale: 0.94 }}
-      data-connected={connected}
-    >
-      <Mascot busy={busy} />
-      {busy && (
-        <motion.span className="badge" layout initial={{ scale: 0 }} animate={{ scale: 1 }}>
-          {running}
-        </motion.span>
-      )}
-      {!connected && <span className="dot-offline" />}
-    </motion.button>
+    <svg className="chevron" viewBox="0 0 20 14" aria-hidden="true">
+      <path d={up ? "m2 11 8-8 8 8" : "m2 3 8 8 8-8"} />
+    </svg>
+  );
+}
+
+type Props = { attached: boolean; running: number; connected: boolean; onClick: () => void };
+export function Capsule({ attached, running, connected, onClick }: Props) {
+  return (
+    <button type="button" className="summary" data-wide-count={running >= 10} onClick={onClick}
+      aria-label={attached ? "悬浮显示灵动岛" : "展开执行中的任务"} aria-expanded={false}>
+      <Mascot />
+      {!attached && <span className="rule" aria-hidden="true" />}
+      <span className="summary-copy" role="status">
+        {connected ? <><strong>{running}</strong><span>个任务执行中</span></> : "未连接"}
+      </span>
+      {attached && <Chevron />}
+    </button>
   );
 }

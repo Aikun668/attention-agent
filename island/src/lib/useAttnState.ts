@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { ApiInfo, AttnState } from "./types";
 
@@ -45,6 +45,7 @@ function openSocket(
     if (parsed) onState(parsed);
   };
   ws.onclose = () => {
+    if (handle.stopped) return;
     onConnected(false);
     onState(null);
     retry();
@@ -62,11 +63,9 @@ interface AttnConnection {
 export function useAttnState(): AttnConnection {
   const [connected, setConnected] = useState(false);
   const [state, setState] = useState<AttnState | null>(null);
-  const handleRef = useRef<ConnectionHandle>({ stopped: false });
 
   useEffect(() => {
-    const handle = handleRef.current;
-    handle.stopped = false;
+    const handle: ConnectionHandle = { stopped: false };
 
     const retry = (): void => {
       if (handle.stopped) return;
@@ -76,6 +75,7 @@ export function useAttnState(): AttnConnection {
     const connect = async (): Promise<void> => {
       if (handle.stopped) return;
       const info = await fetchApiInfo();
+      if (handle.stopped) return;
       if (!info) {
         retry();
         return;

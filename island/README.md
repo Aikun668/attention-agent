@@ -1,7 +1,31 @@
-# Tauri + React + Typescript
+# 注意力灵动岛 · 三态预览
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+在 Windows 的本目录运行 `npm run tauri dev`；已有依赖时不用安装。真实模式只读 attnd 的本地接口：后台没连上时显示「未连接」，不会假造两个会话。
 
-## Recommended IDE Setup
+- 初始贴住显示器顶边；点一下成为悬浮胶囊，再点展开执行中的任务。
+- 展开态点上方箭头，或按 Esc，退回胶囊；胶囊按 Esc 再贴回顶边。任意状态右键也可贴边。
+- 列表只显示执行中的行。超过五行在卡片内滚动，长标题省略并可悬停看全名。
+- 三态尺寸（Windows 逻辑像素）：贴边 284×44、胶囊 198×34、展开双行 308×132。展开高度随实际行数变化。原图左侧说明和山景不是悬浮窗内容。
+- 字号：三态任务文字均为 14 px，计数为 16 px，状态标签为 12 px，展开每行高 42 px。
+- 两个任务工具图标位于 `src/assets/`；小克轮廓、外壳、文字和列表使用 SVG 或界面元素。
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+
+正常使用直接打开编译好的 island.exe，继承正常 Windows 用户目录而不是测试用的 ATTN_HOME。后台在运行时，从其本机 WebSocket 自动接入；不需要打开浏览器，也不需要造任务数据。
+
+## 复验，不读取真实会话
+
+1. `npm run tauri build -- --debug --no-bundle` 构建 Windows 原生预览（不安装）。
+2. 用含 `playwright` 和 `websockets` 的 Python 运行 `python tests/visual_smoke.py --out <截图目录>`。
+3. 脚本启动单独的原生实例，用临时目录、WebView 配置和回环测试数据，不读用户会话；从实际 WebView2 输出 attached.png、capsule.png 和 expanded.png，再测无会话、断线、长列表和收起操作。截取的是窗口内容，不是整张桌面。
+
+## PA：主动轻提醒
+
+首版只数可确认的用户发送事件：近 5 分钟至少涉及 3 个不同会话，且两条连续发送的目标会话累计变化至少 4 次。A → B → C 不弹；A → B → C → A → B 弹一次。同一会话的连发不计切换，后台执行数不参与判定。不会判断用户是否看过回复，也不分析消息正文。
+
+提醒在现有岛下方短暂出现，不改三态布局或焦点，约 5 秒收回；同一波只提醒一次，两次至少隔 10 分钟。「静音 1 小时」只静音这个设备的岛，不暂停采集。
+
+后端和岛需同时使用 PA 分支；只换岛、没重启旧后端时，原三态仍可用，但不会弹新提醒。用新分支的 attnd 启动后再开启岛。不要对正式数据库注入演示数据。
+
+隔离复验（不读用户记录）：构建原生程序后，运行
+`python tests/pa_live.py --out <临时目录>/pa.png`。
+它用临时数据库和真实本机 API 分别回放正常派活和反复切换，再验证桌面提醒的出现和收回。

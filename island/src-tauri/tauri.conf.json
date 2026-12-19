@@ -13,8 +13,8 @@
     "windows": [
       {
         "title": "island",
-        "width": 160,
-        "height": 44,
+        "width": 312,
+        "height": 62,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,

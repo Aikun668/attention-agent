@@ -32,27 +32,22 @@ fn read_api_info() -> Option<ApiInfo> {
 }
 
 /// Places the island window top-center on its current monitor, Atoll-style.
-fn position_top_center(window: &WebviewWindow) {
-    const TOP_MARGIN_LOGICAL: f64 = 10.0;
+fn position_top_center(window: &WebviewWindow, top: f64) {
     let Ok(Some(monitor)) = window.current_monitor() else { return };
     let Ok(win_size) = window.outer_size() else { return };
     let mon_size = monitor.size();
     let mon_pos = monitor.position();
-    let margin = (TOP_MARGIN_LOGICAL * monitor.scale_factor()) as i32;
+    let margin = (top * monitor.scale_factor()) as i32;
     let x = mon_pos.x + (mon_size.width as i32 - win_size.width as i32) / 2;
     let y = mon_pos.y + margin;
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
-/// Resizes the island window to `width`x`height` (logical px) and re-centers it
-/// horizontally at a fixed top margin, so both the collapsed capsule and the
-/// expanded card stay anchored top-center. Collapsed, the window IS the capsule's
-/// bounding box, so there is nothing outside it left to click through — no global
-/// cursor hook needed.
+/// Resizes and anchors the transparent WebView. Attached means flush (no desktop gap).
 #[tauri::command]
-fn set_island_bounds(window: WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+fn set_island_bounds(window: WebviewWindow, width: f64, height: f64, top: f64) -> Result<(), String> {
     window.set_size(LogicalSize::new(width, height)).map_err(|e| e.to_string())?;
-    position_top_center(&window);
+    position_top_center(&window, top);
     Ok(())
 }
 
@@ -63,7 +58,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![read_api_info, set_island_bounds])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
-                position_top_center(&window);
+                position_top_center(&window, 0.0);
             }
             Ok(())
         })

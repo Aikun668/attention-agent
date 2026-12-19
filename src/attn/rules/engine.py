@@ -26,6 +26,7 @@ from attn.rules import facts as facts_mod
 from attn.rules import signals as sg
 from attn.rules.config import RulesConfig
 from attn.rules.facts import Facts
+from attn.rules.pa import PersonalAttention
 
 LOG_SIZE = 50
 ALERT_SHOW_MS = 15_000  # how long a level-2 alert stays "current" for the island
@@ -70,6 +71,7 @@ class Engine:
         self._last_alert: dict[str, int] = {}
         self._too_many = False
         self._ticks = 0
+        self._pa = PersonalAttention()
 
     # ------------------------------------------------------------ public
 
@@ -84,7 +86,9 @@ class Engine:
         for t in triggers:
             self._fire(t, now, cfg, len(lines), f.muted_until, first)
         color = sg.capsule_color(len(lines), rr.active, cfg)
-        return self._state(f, cfg, lines, rr, color, now)
+        state = self._state(f, cfg, lines, rr, color, now)
+        state["pa_alert"] = self._pa.tick(f.msgs, now, f.muted_until)
+        return state
 
     def recent_triggers(self) -> list[dict]:
         return list(reversed(self._log))

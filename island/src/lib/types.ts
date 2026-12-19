@@ -18,7 +18,17 @@ export interface Counts {
   unread: number;
 }
 
+export interface PaAlert {
+  id: number;
+  ts: number;
+  expires_at: number;
+  sessions: number;
+  switches: number;
+  window_minutes: number;
+}
+
 export interface AttnState {
+  pa_alert?: PaAlert | null;
   ts: number;
   ready: boolean;
   counts: Counts;
