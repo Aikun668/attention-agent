@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from attn import resolver, segments, store
+from attn import resolver, segments
 from attn.foreground import Sample
 from attn.ingest import Ingest
 
@@ -50,15 +50,16 @@ def wt(ts_s: int, title: str, idle: float = 0.0) -> Sample:
 class TestMatcher:
     def test_terminal_title_matches_session(self, conn, world):
         m = segments.Matcher(conn).match(wt(1, "✳ Fix login"))
-        assert m == segments.Match("engaged", WT, "a1", world["pa"], "session")
+        assert m == segments.Match("engaged", WT, "a1", world["pa"], "session", "claude_title")
 
     def test_running_spinner_matches_too(self, conn, world):
         assert segments.Matcher(conn).match(wt(1, "◐ Tune parser")).session_id == "b1"
 
-    def test_unmatched_claude_title_falls_back_to_recent_claude_session(self, conn, world):
+    def test_unmatched_claude_title_never_borrows_a_recent_prompt(self, conn, world):
         world["ing"].prompt("claude", "b1", 500)
         m = segments.Matcher(conn).match(wt(1, "✳ Claude Code"))
-        assert (m.kind, m.session_id, m.project_id, m.match_level) == ("engaged", "b1", world["pb"], "project")
+        assert (m.kind, m.session_id, m.project_id, m.match_level) == ("engaged", None, None, "app")
+        assert m.source == "claude_unmatched"
 
     def test_plain_terminal_is_outside(self, conn, world):
         assert segments.Matcher(conn).match(wt(1, "C:\\WINDOWS\\system32\\cmd.exe")).kind == "outside"
@@ -68,10 +69,10 @@ class TestMatcher:
         assert m.match(wt(1, "✳ Fix login", idle=299)).kind == "engaged"
         assert m.match(wt(1, "✳ Fix login", idle=300)).kind == "idle"
 
-    def test_codex_desktop_uses_latest_codex_prompt(self, conn, world):
+    def test_codex_desktop_without_route_never_uses_latest_prompt(self, conn, world):
         world["ing"].prompt("codex", "cb", 500)
         m = segments.Matcher(conn).match(Sample(S, "Codex.exe", "Codex", 0))
-        assert (m.session_id, m.project_id, m.match_level) == ("cb", world["pb"], "project")
+        assert (m.session_id, m.project_id, m.match_level) == (None, None, "app")
 
     def test_codex_without_sessions_is_app_level(self, conn):
         m = segments.Matcher(conn).match(Sample(S, "Codex.exe", "Codex", 0))
@@ -88,10 +89,14 @@ class TestMatcher:
     def test_other_app_is_outside(self, conn, world):
         assert segments.Matcher(conn).match(Sample(S, "chrome.exe", "Fix login", 0)).kind == "outside"
 
-    def test_duplicate_titles_prefer_most_recent_session(self, conn, world):
+    def test_duplicate_titles_only_report_a_shared_project(self, conn, world):
         world["ing"].touch("claude", "a3", 0, cwd=str(world["a"]), title="Fix login")
         world["ing"].prompt("claude", "a3", 9000)
-        assert segments.Matcher(conn).match(wt(10, "✳ Fix login")).session_id == "a3"
+        m = segments.Matcher(conn).match(wt(10, "✳ Fix login"))
+        assert (m.session_id, m.project_id, m.match_level) == (None, world["pa"], "project")
+        world["ing"].touch("claude", "b2", 0, cwd=str(world["b"]), title="Fix login")
+        m = segments.Matcher(conn).match(wt(10, "✳ Fix login"))
+        assert (m.session_id, m.project_id, m.match_level) == (None, None, "app")
 
     def test_title_cache_sees_new_titles(self, conn, world):
         m = segments.Matcher(conn)
@@ -141,19 +146,21 @@ class TestBuilder:
         assert engaged == 300 * S
         assert idle and idle[0][4] is None and idle[0][5] is None
 
-    def test_short_blip_merged_into_previous(self, conn, world):
+    def test_short_leave_is_not_credited_to_session(self, conn, world):
         samples = ([wt(i, "✳ Fix login") for i in range(0, 30)]
                    + [Sample(i * S, "chrome.exe", "x", 0) for i in range(30, 33)]
                    + [wt(i, "✳ Fix login") for i in range(33, 60)])
         run(conn, samples)
-        assert seg_rows(conn) == [(0, 60 * S, "engaged", WT, "a1", world["pa"], "session")]
+        assert [(r[0], r[1], r[2]) for r in seg_rows(conn)] == [
+            (0, 30 * S, "engaged"), (30 * S, 33 * S, "outside"), (33 * S, 60 * S, "engaged")]
 
-    def test_blip_between_different_segments_joins_previous(self, conn, world):
+    def test_three_second_visit_is_kept(self, conn, world):
         samples = ([wt(i, "✳ Fix login") for i in range(0, 30)]
                    + [wt(i, "✳ Write docs") for i in range(30, 33)]
                    + [wt(i, "◐ Tune parser") for i in range(33, 60)])
         run(conn, samples)
-        assert [(r[0], r[1], r[4]) for r in seg_rows(conn)] == [(0, 33 * S, "a1"), (33 * S, 60 * S, "b1")]
+        assert [(r[0], r[1], r[4]) for r in seg_rows(conn)] == [
+            (0, 30 * S, "a1"), (30 * S, 33 * S, "a2"), (33 * S, 60 * S, "b1")]
 
     def test_gap_in_sampling_closes_segment(self, conn, world):
         """采样中断（睡眠 / 关机）：片段在最后一个采样后结束，不跨过空档。"""
@@ -173,13 +180,13 @@ class TestBuilder:
         b.checkpoint()
         assert seg_rows(conn) == [(0, 20 * S, "engaged", WT, "a1", world["pa"], "session")]
 
-    def test_short_segment_is_not_written_before_it_is_settled(self, conn, world):
+    def test_single_sample_can_be_checkpointed(self, conn, world):
         b = segments.SegmentBuilder(conn)
         for i in range(30):
             b.add(wt(i, "✳ Fix login"))
         b.add(Sample(30 * S, "chrome.exe", "x", 0))
         b.checkpoint()
-        assert [r[2] for r in seg_rows(conn)] == ["engaged"]
+        assert [r[2] for r in seg_rows(conn)] == ["engaged", "outside"]
 
     def test_titles_never_stored(self, conn, world):
         run(conn, [wt(i, "✳ Fix login") for i in range(10)] + [Sample(10 * S, "chrome.exe", "Bank account 1234", 0)])

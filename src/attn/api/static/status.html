@@ -15,7 +15,7 @@
   .pill { padding:4px 14px; border-radius:999px; color:#fff; font-weight:600; }
   .normal { background:var(--normal); } .scattered { background:var(--scattered); } .overload { background:var(--overload); }
   .dim { color:var(--mute); } .conn { margin-left:auto; font-size:12px; }
-  main { display:grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap:16px; padding:16px 20px; }
+  main { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap:16px; padding:16px 20px; max-width:1400px; margin:auto; }
   section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; overflow:auto; }
   section.wide { grid-column: 1 / -1; }
   h2 { font-size:13px; margin:0 0 8px; color:var(--mute); font-weight:600; letter-spacing:.02em; }
@@ -27,10 +27,19 @@
   .tag { display:inline-block; padding:0 6px; border-radius:4px; font-size:12px; background:#eef2ff; color:#3730a3; margin-right:4px; }
   .tag.warn { background:#fef3c7; color:#92400e; } .tag.bad { background:#fee2e2; color:#991b1b; }
   .tag.ok { background:#dcfce7; color:#166534; }
-  .kv { display:grid; grid-template-columns: 120px 1fr; gap:2px 12px; }
+  .kv { display:grid; grid-template-columns:86px 1fr; gap:5px 12px; overflow-wrap:anywhere; }
   .kv div:nth-child(odd) { color:var(--mute); }
   .alert { padding:10px 12px; border-radius:8px; background:#fee2e2; color:#7f1d1d; font-weight:600; }
   .empty { color:var(--mute); font-style:italic; }
+  .lead { font-size:16px; font-weight:600; }
+  .caption { font-weight:400; font-size:12px; margin-left:8px; }
+  .visit { white-space:nowrap; font-variant-numeric:tabular-nums; }
+  td { overflow-wrap:anywhere; }
+  @media(max-width:820px) {
+    header { flex-wrap:wrap; gap:8px; padding:12px; }
+    main { grid-template-columns:minmax(0,1fr); padding:10px; gap:10px; }
+    table { min-width:490px; }
+  }
   .lvl0 { color:var(--mute); } .lvl1 { color:var(--scattered); } .lvl2 { color:var(--overload); font-weight:600; }
 </style>
 </head>
@@ -43,8 +52,20 @@
 </header>
 <main>
   <section>
-    <h2>前台当前识别</h2>
+    <h2>前台当前识别<span class="caption">每秒采样</span></h2>
     <div id="fg" class="kv"></div>
+  </section>
+  <section>
+    <h2>执行中的对话<span class="caption">含后台运行</span></h2>
+    <div id="running"></div>
+  </section>
+  <section class="wide">
+    <h2>最近的前台停留<span class="caption">近 30 分钟内已结束且识别到对话的 12 段 · 只看不发也记录</span></h2>
+    <div id="visits"></div>
+  </section>
+  <section class="wide">
+    <h2>活跃对话（最近 15 分钟有消息或 AI 在跑）</h2>
+    <div id="lines"></div>
   </section>
   <section>
     <h2>灵动岛现在会说</h2>
@@ -52,11 +73,7 @@
     <h2 style="margin-top:12px">状态</h2>
     <div id="misc" class="kv"></div>
   </section>
-  <section class="wide">
-    <h2>活跃对话（最近 15 分钟有消息或 AI 在跑）</h2>
-    <div id="lines"></div>
-  </section>
-  <section class="wide">
+  <section>
     <h2>信号的当前值</h2>
     <div id="signals"></div>
   </section>
@@ -75,9 +92,17 @@ const $ = (id) => document.getElementById(id);
 const COLOR = { normal: "正常", scattered: "偏散", overload: "过载" };
 const KIND = { round_robin: "轮流发不看", too_many_lines: "对话太多" };
 const WHY = { focus: "只有一个对话，不提醒", cooldown: "冷却中", muted: "免打扰", startup: "刚启动，只记录" };
-const LEVEL = { 0: "0 记录", 1: "1 变色", 2: "2 提醒", 3: "3 桦截" };
+const LEVEL = { 0: "0 记录", 1: "1 变色", 2: "2 提醒", 3: "3 拦截" };
 const SOURCE = { hooks: "Claude hook", transcripts: "Claude transcript", codex: "Codex rollout", git: "git" };
 const MATCH = { session: "会话", project: "项目", app: "仅应用" };
+const PLATFORM = { codex: "Codex", claude: "Claude Code" };
+const BASIS = {
+  codex_route: "本地对话路由", route_unavailable: "暂时读不到对话路由",
+  route_checking: "刚切回，正在确认对话",
+  no_local_thread: "没有可识别的本地对话", route_ambiguous: "多个路由，无法区分",
+  unknown_thread: "本地对话信息尚未匹配", claude_title: "终端标题唯一匹配",
+  claude_unmatched: "终端标题未匹配", claude_ambiguous: "对话同名，无法区分",
+};
 const SEG = { engaged: "投入", idle: "闲置", outside: "范围外" };
 let rules = null;
 
@@ -111,6 +136,15 @@ function labelFor(state, sid) {
   return line ? esc(line.label) : esc(sid.slice(0, 8));
 }
 
+function duration(ms) {
+  const s = Math.max(1, Math.round(ms / 1000));
+  return s < 60 ? s + " 秒" : Math.floor(s / 60) + " 分 " + (s % 60) + " 秒";
+}
+function chat(row) {
+  if (!row.session_id) return "未识别";
+  return esc(row.label || "未命名") + ' <span class="dim">' + esc(row.session_id.slice(0, 8)) + '</span>';
+}
+
 function render(state) {
   const now = state.ts || Date.now();
   const color = state.color || "normal";
@@ -122,15 +156,28 @@ function render(state) {
     + (state.main_project_id ? ` · 主线之外 ${c.off_main}` : "");
 
   const fg = state.foreground;
-  $("fg").innerHTML = !fg ? `<div>采样</div><div class="empty">还没有前台采样（attnd 刚启动或采样线程没跑）</div>` : kv([
-    ["应用", esc(fg.app || "—")],
-    ["窗口标题", esc(fg.title || "（不记录）")],
-    ["识别为会话", fg.session_id ? `${labelFor(state, fg.session_id)} <span class="dim">${esc(fg.session_id.slice(0, 8))}</span>` : "—"],
-    ["匹配到", esc(MATCH[fg.match_level] || "—")],
-    ["片段类型", esc(SEG[fg.kind] || "—")],
-    ["无输入", fg.idle_s == null ? "—" : `${Math.round(fg.idle_s)} 秒（闲置阈值 ${fg.idle_threshold_s} 秒）`],
-    ["采样时间", `${clock(fg.ts)} <span class="dim">${ago(fg.ts, Date.now())}</span>`],
+  $("fg").innerHTML = !fg ? kv([["采样", state.paused ? "已暂停" : "等待新采样"]]) : kv([
+    ["前台应用", fg.tool ? `<span class="lead">${esc(PLATFORM[fg.tool])}</span> <span class="dim">${esc(fg.app)}</span>` : esc(fg.app || "—")],
+    ["选中对话", fg.tool ? chat(fg) : "—"],
+    ["所属项目", esc(fg.project || (fg.tool ? "未知" : "—"))],
+    ["对话状态", fg.running == null ? "—" : fg.running ? '<span class="tag ok">执行中</span>' : "未检测到执行"],
+    ["识别依据", esc(BASIS[fg.source] || MATCH[fg.match_level] || SEG[fg.kind] || "—")],
+    ["当前停留", fg.kind === "idle" ? "闲置中，暂停计时" : fg.since == null ? "—" : duration(fg.ts - fg.since + 1000)],
+    ["采样时间", clock(fg.ts)],
   ]);
+  const running = (state.lines || []).filter(l => l.running);
+  $("running").innerHTML = state.paused ? "监测已暂停" : table(["平台", "对话", "项目"],
+    running.map(l => [
+      td(esc(PLATFORM[l.tool] || l.tool)),
+      td(chat(l) + (fg?.session_id === l.session_id ? ' <span class="tag ok">前台</span>' : "")),
+      td(esc(l.project || "未归类")),
+    ]), state.ready === false ? "正在读取执行状态" : "当前没有检测到执行中的对话");
+  $("visits").innerHTML = table(["进入", "离开", "停留约", "平台", "对话", "项目"],
+    (state.recent_focus || []).map(v => [
+      td(clock(v.started_at), "visit"), td(clock(v.ended_at), "visit"),
+      td(duration(v.ended_at - v.started_at), "visit"), td(esc(PLATFORM[v.tool] || v.tool)),
+      td(chat(v)), td(esc(v.project || "未归类")),
+    ]), state.paused ? "监测已暂停" : "打开一个对话，停留几秒后切回来，即可核对这段记录。");
 
   const a = state.alert;
   $("alert").innerHTML = a ? `<div class="alert">${esc(a.text)}</div><div class="dim">${esc(KIND[a.kind] || a.kind)} · ${clock(a.ts)}</div>`

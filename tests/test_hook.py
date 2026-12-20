@@ -113,7 +113,7 @@ def test_entry_point_never_raises(monkeypatch):
 
 def test_utf8_stdin_regardless_of_locale(monkeypatch):
     """中文 Windows 默认 cp936：stdin 必须按 UTF-8 解码，否则中文路径会乱码或整条丢失。"""
-    cwd = "C:\\Users\\测试用户\\项目"
+    cwd = "C:\\Users\\杨玉璋\\项目"
     payload = {"hook_event_name": "SessionStart", "session_id": "s1", "cwd": cwd}
     assert run_hook(monkeypatch, None, data=json.dumps(payload, ensure_ascii=False).encode("utf-8")) == 0
     [line] = inbox_lines()

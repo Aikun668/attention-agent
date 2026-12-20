@@ -1,51 +1,73 @@
-import { useCallback, useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
-import { AnimatePresence } from "motion/react";
-import { Capsule } from "./components/Capsule";
-import { Card } from "./components/Card";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Island } from "./components/Island";
+import { PaNotice } from "./components/PaNotice";
+import { showsList, type IslandMode } from "./lib/geometry";
 import { useAttnState } from "./lib/useAttnState";
+import { useIslandMotion } from "./lib/useIslandMotion";
+import { usePaNotice } from "./lib/usePaNotice";
 import "./App.css";
 
-interface Bounds {
-  width: number;
-  height: number;
+function back(mode: IslandMode): IslandMode {
+  if (mode === "today") return "expanded";
+  return mode === "expanded" ? "capsule" : "attached";
 }
 
-const COLLAPSED: Bounds = { width: 160, height: 44 };
-const EXPANDED: Bounds = { width: 320, height: 400 };
+export default function App() {
+  const [mode, setMode] = useState<IslandMode>("attached");
+  const { connected, state, today } = useAttnState(showsList(mode));
+  const ready = connected && state?.ready === true;
+  const lines = ready ? state.lines.filter(line => line.running) : [];
+  const quiet = !!state?.paused || (state?.muted_until ?? 0) > Date.now();
+  const { notice, dismiss, muteForHour } = usePaNotice(ready, state?.pa_alert, quiet);
+  const warm = ready && !state.paused && (!!state.pa_warm || !!notice);
+  const { frame, settled } = useIslandMotion(mode, lines.length, !!notice);
+  const timer = useRef<number | undefined>(undefined);
 
-async function setBounds(bounds: Bounds): Promise<void> {
-  try {
-    await invoke("set_island_bounds", { ...bounds });
-  } catch {
-    // dev server reload / missing permission: window just stays its current size
-  }
-}
-
-function App() {
-  const [expanded, setExpanded] = useState(false);
-  const { connected, state } = useAttnState();
-  const running = state?.counts.running ?? 0;
-  const lines = state?.lines ?? [];
+  // This timer only controls the capsule after the user closes the task list.
+  // A PA event never changes the user's pose or resets the timer.
+  const startIdle = useCallback(() => {
+    if (mode !== "capsule" || !settled) return;
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setMode("attached"), 2000);
+  }, [mode, settled]);
 
   useEffect(() => {
-    setBounds(expanded ? EXPANDED : COLLAPSED);
-  }, [expanded]);
+    startIdle();
+    return () => window.clearTimeout(timer.current);
+  }, [startIdle]);
 
-  const expand = useCallback(() => setExpanded(true), []);
-  const collapse = useCallback(() => setExpanded(false), []);
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape" && !e.repeat) {
+        if (notice) dismiss();
+        else setMode(back);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [notice, dismiss]);
 
-  return (
-    <div className="shell">
-      <AnimatePresence mode="wait" initial={false}>
-        {expanded ? (
-          <Card key="card" running={running} lines={lines} connected={connected} onClose={collapse} />
-        ) : (
-          <Capsule key="capsule" running={running} connected={connected} onClick={expand} />
-        )}
-      </AnimatePresence>
-    </div>
-  );
+  return <main className="shell"
+    onContextMenu={e => {
+      e.preventDefault();
+      setMode(back);
+    }}
+    onPointerMove={e => {
+      if (!e.buttons && (e.movementX || e.movementY)) startIdle();
+    }}
+    onPointerDown={e => {
+      if (mode === "capsule") {
+        window.clearTimeout(timer.current);
+        (e.target as Element).setPointerCapture(e.pointerId);
+      }
+    }}
+    onPointerUp={startIdle}
+    onPointerCancel={startIdle}>
+    <Island mode={mode} frame={frame} settled={settled} warning={warm} lines={lines}
+      running={lines.length} connected={ready} today={today}
+      onToday={() => setMode(mode === "today" ? "expanded" : "today")}
+      onToggle={() => setMode(showsList(mode) ? "capsule" : "expanded")}>
+      {notice && <PaNotice key={notice.ts} event={notice} onDismiss={dismiss} onMute={muteForHour} />}
+    </Island>
+  </main>;
 }
-
-export default App;

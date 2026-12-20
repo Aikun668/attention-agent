@@ -214,7 +214,9 @@ def _render_current(v: StatusView) -> list[str]:
         return lines + ["  监测已暂停（托盘菜单「恢复监测」或 attn resume）。"]
     idle = int(s.get("idle_s") or 0)
     threshold = int(s.get("idle_threshold_s") or 0)
-    return lines + [f"  前台程序：{s.get('app') or '（无）'}",
+    platform = {"codex": "Codex", "claude": "Claude Code"}.get(s.get("tool"))
+    app = s.get("app") or "（无）"
+    return lines + [f"  前台程序：{platform + ' · ' if platform else ''}{app}",
                     f"  窗口标题：{s.get('title') or '（不记录）'}",
                     f"  识别结果：{_recognized(v, s)}",
                     f"  闲置 {idle} 秒（闲置阈值 {threshold} 秒）· 监测中"]
@@ -224,7 +226,7 @@ def _render_segments(v: StatusView) -> list[str]:
     total = len(v.segments) + v.segments_hidden
     lines = [f"【最近 30 分钟片段】共 {total} 个"]
     if not total:
-        return lines + ["  没有片段（片段满 5 秒才记录，进行中的片段约每 10 秒写入一次）"]
+        return lines + ["  没有片段（切换时记录，进行中的片段约每 10 秒写入一次）"]
     if v.segments_hidden:
         lines.append(f"  （更早的 {v.segments_hidden} 个未显示）")
     for r in v.segments:
@@ -322,3 +324,4 @@ def current_text(conn: sqlite3.Connection, now: int | None = None) -> str:
     """Status text from the live snapshot files and the database."""
     now = store.now_ms() if now is None else now
     return render(build(conn, now, live.read_sample(), live.read_collect(), inbox_mtime_ms()))
+

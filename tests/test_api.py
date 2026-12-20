@@ -181,6 +181,19 @@ def test_websocket_foreign_origin_rejected(running) -> None:
     s.close()
 
 
+def test_today_is_requested_separately(running) -> None:
+    srv, _, _ = running
+    s, _ = ws_connect(srv, origin="http://tauri.localhost")
+    with s:
+        assert "today" not in json.loads(read_server_frame(s)[1])["data"]
+        s.sendall(ws.mask_frame(ws.OP_TEXT, b"today"))
+        msg = json.loads(read_server_frame(s)[1])
+        assert msg["type"] == "today" and msg["data"]["end"] == NOW
+        assert msg["data"]["bins"] == []
+        s.sendall(ws.mask_frame(ws.OP_PING, b"ping"))
+        assert read_server_frame(s) == (ws.OP_PONG, b"ping")
+
+
 def test_frame_codec_roundtrip() -> None:
     import io
     for size in (5, 300, 70_000):

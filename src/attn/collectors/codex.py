@@ -14,6 +14,7 @@ restart the first line is decoded once more.
 """
 from __future__ import annotations
 
+import html
 import json
 import logging
 import sqlite3
@@ -35,6 +36,7 @@ USER_TRIGGERS = frozenset({"composer", "edit_user_message", "resume_interrupted_
 MARKERS = ('"task_started"', '"task_complete"', '"turn_aborted"', '"UserMessage"', '"AgentMessage"')
 MAX_META_LINE_BYTES = 64 * 1024 * 1024
 META_SEARCH_LINES = 20
+LEGACY_TITLE_LIMIT = 80
 
 
 def default_codex_dir() -> Path:
@@ -92,19 +94,32 @@ def read_meta(path: Path) -> RolloutMeta | None:
     return None
 
 
-def read_thread_titles(codex_dir: Path) -> dict[str, str]:
-    """{thread id: title} from state_N.sqlite (metadata columns only, private copy)."""
+def _display_name(name: object, title: object) -> str | None:
+    # Desktop stores the sidebar name in "name". "title" can be the entire
+    # first prompt, including pasted markup. Only accept plain legacy labels.
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    if (isinstance(title, str) and len(title) <= LEGACY_TITLE_LIMIT
+            and title.isprintable() and html.unescape(title) == title):
+        return title.strip() or None
+    return None
+
+
+def read_thread_titles(codex_dir: Path) -> dict[str, str | None]:
+    """A present but unnamed thread clears a stale label. A missing snapshot never does."""
     with codex_state.snapshot(codex_dir) as con:
         if con is None:
             return {}
         try:
             cols = codex_state.table_columns(con, "threads")
-            title_cols = [c for c in ("title", "name") if c in cols]
-            if "id" not in cols or not title_cols:
+            if "id" not in cols or cols.isdisjoint({"name", "title"}):
                 return {}
-            expr = "COALESCE(" + ", ".join(f"NULLIF({c}, '')" for c in title_cols) + ")"
-            rows = con.execute(f"SELECT id, {expr} FROM threads WHERE {expr} IS NOT NULL")
-            return {r[0]: r[1] for r in rows if isinstance(r[0], str)}
+            name = "NULLIF(trim(name, char(9,10,13,32)), '')" if "name" in cols else "NULL"
+            # Avoid fetching prompt text when the sidebar already has a name.
+            fallback = f"substr(title, 1, {LEGACY_TITLE_LIMIT + 1})" if "title" in cols else "NULL"
+            rows = con.execute(f"SELECT id, {name}, CASE WHEN {name} IS NULL THEN {fallback} END "
+                               "FROM threads")
+            return {sid: _display_name(n, t) for sid, n, t in rows if isinstance(sid, str)}
         except sqlite3.Error as exc:
             log.warning("cannot read codex titles: %s", type(exc).__name__)
             return {}
@@ -120,6 +135,7 @@ class CodexCollector:
         self._dir = codex_dir or default_codex_dir()
         self._backfill = backfill
         self._meta: dict[Path, RolloutMeta] = {}  # only successful reads are cached
+        self._index_stamp: tuple[int, int] | None = None
         self._cutoff = time.time() if history_cutoff is None else history_cutoff  # without backfill, files last written before this are history
 
     def _files(self) -> list[Path]:
@@ -159,10 +175,19 @@ class CodexCollector:
                 if not self._backfill and self._is_history(path):
                     self._reader.skip_to_end(path)
                     continue
+                titles = True
             for line in self._reader.read(path, markers=MARKERS):
                 applied += self._apply_line(line, meta)
-        if titles:
+        # A sidebar rename does not append a turn. Check only the index's
+        # file metadata here, keeping the periodic SQLite refresh as backup.
+        try:
+            stat = (self._dir / "session_index.jsonl").stat()
+            stamp = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = None
+        if titles or stamp != self._index_stamp:
             self.refresh_titles()
+            self._index_stamp = stamp
         return applied
 
     def skip_pending(self) -> int:
@@ -170,18 +195,17 @@ class CodexCollector:
         return self._reader.skip_all(self._files())
 
     def refresh_titles(self) -> int:
-        known = {r[0] for r in self._conn.execute("SELECT id FROM sessions WHERE tool = 'codex'")}
+        known = dict(self._conn.execute("SELECT id, title FROM sessions WHERE tool = 'codex'"))
         if not known:
             return 0
-        updated = 0
-        for sid, title in read_thread_titles(self._dir).items():
-            if sid in known:
-                with self._conn:
-                    cur = self._conn.execute(
-                        "UPDATE sessions SET title = ? WHERE id = ? AND COALESCE(title, '') <> ?",
-                        (title, sid, title))
-                updated += cur.rowcount
-        return updated
+        titles = read_thread_titles(self._dir)
+        updates = [(t, sid) for sid, t in titles.items() if sid in known and t != known[sid]]
+        if not updates:
+            return 0
+        with self._conn:
+            cur = self._conn.executemany("UPDATE sessions SET title = ? WHERE id = ? AND tool = 'codex'",
+                                         updates)
+        return cur.rowcount
 
     @staticmethod
     def _mtime_ms(path: Path) -> int:

@@ -8,19 +8,60 @@ first_user_message / preview, which are conversation text).
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
 import sqlite3
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 _STATE_DB = re.compile(r"^state_(\d+)\.sqlite$")
 _COPY_ATTEMPTS = 3
+_LOCAL_ROUTE = re.compile(r"/local/([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})/?", re.I)
+
+
+@dataclass(frozen=True)
+class DesktopRoute:
+    source: str
+    session_id: str | None = None
+
+
+def desktop_route(codex_dir: Path) -> DesktopRoute:
+    """Read only the current desktop route. Never reuse a missing or ambiguous value.
+
+    Unlike the large, WAL-backed thread catalogue, this settings database on
+    Windows uses a rollback journal. Don't create WAL sidecars if that changes.
+    """
+    path = codex_dir / ".codex-global-state.sqlite"
+    try:
+        with path.open("rb") as f:
+            if f.read(20)[18:] != b"\x01\x01":
+                return DesktopRoute("route_unavailable")
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=.025)) as db:
+            rows = db.execute("SELECT value FROM settings WHERE key = 'desktop-last-route-v1' "
+                              "LIMIT 2").fetchall()
+        if len(rows) > 1:
+            return DesktopRoute("route_ambiguous")
+        raw = rows[0][0] if rows else None
+        if not isinstance(raw, str) or len(raw) > 512:
+            return DesktopRoute("no_local_thread")
+        route = json.loads(raw)
+        # Sidebar selections wrap the same path in {route, row}. The row
+        # identifies the sidebar location, not the selected conversation.
+        if isinstance(route, dict):
+            route = route.get("route")
+    except (sqlite3.Error, OSError, ValueError):
+        return DesktopRoute("route_unavailable")
+    match = _LOCAL_ROUTE.fullmatch(route) if isinstance(route, str) else None
+    if not match:
+        return DesktopRoute("no_local_thread")
+    return DesktopRoute("codex_route", match[1].lower())
 
 
 def latest_state_db(codex_dir: Path) -> Path | None:
@@ -115,3 +156,21 @@ def snapshot(codex_dir: Path) -> Iterator[sqlite3.Connection | None]:
 
 def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {r[1] for r in conn.execute(f'PRAGMA table_info("{table}")')}
+
+
+def local_thread(codex_dir: Path, sid: str) -> tuple[str | None, str | None] | None:
+    """Metadata for a selected chat with no locally collected turns."""
+    with snapshot(codex_dir) as db:
+        if db is None:
+            return None
+        try:
+            cols = table_columns(db, "threads")
+            name = "name" if "name" in cols else "NULL"
+            user = " AND (thread_source IS NULL OR thread_source='user')" if "thread_source" in cols else ""
+            row = db.execute(f"SELECT cwd, {name} FROM threads WHERE id=?{user}", (sid,)).fetchone()
+            if row:
+                cwd, label = row
+                return (cwd if isinstance(cwd, str) else None, label if isinstance(label, str) else None)
+        except sqlite3.Error:
+            pass
+        return None

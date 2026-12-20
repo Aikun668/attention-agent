@@ -7,11 +7,14 @@ project id and the process name are).
 """
 from __future__ import annotations
 
-import os
+import ntpath
 import re
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
+
+from attn.codex_state import DesktopRoute, desktop_route
 
 # Claude Code sets the terminal tab title to "<status> <session title>":
 # ✳ idle, ◐◑◒◓ running (older builds used braille spinner frames).
@@ -31,6 +34,14 @@ class Sample:
     app: str  # process image name, e.g. WindowsTerminal.exe
     title: str
     idle_s: float
+    codex: DesktopRoute | None = None
+
+
+def is_codex_desktop(path: str) -> bool:
+    """The OpenAI.Codex Windows package also ships a binary called ChatGPT.exe."""
+    name = ntpath.basename(path).lower()
+    return name in CODEX_APPS or (name == "chatgpt.exe" and any(
+        part.lower().startswith("openai.codex_") for part in ntpath.normpath(path).split("\\")))
 
 
 def strip_status(title: str) -> str:
@@ -95,11 +106,14 @@ if sys.platform == "win32":
     _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _kernel32.GetTickCount64.restype = ctypes.c_ulonglong
 
     class Win32Sampler:
-        def __init__(self) -> None:
-            self._exe_cache: dict[int, str] = {}
+        def __init__(self, codex_dir: Path | None = None) -> None:
+            self._codex_dir = codex_dir or Path.home() / ".codex"
 
         @staticmethod
         def idle_seconds() -> float:
@@ -110,9 +124,9 @@ if sys.platform == "win32":
             now32 = _kernel32.GetTickCount64() & 0xFFFFFFFF
             return ((now32 - info.dwTime) & 0xFFFFFFFF) / 1000.0
 
-        def _exe(self, pid: int) -> str:
-            if pid in self._exe_cache:
-                return self._exe_cache[pid]
+        @staticmethod
+        def _image(pid: int) -> str:
+            # PIDs can be reused while the daemon is running.
             name = ""
             h = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
             if h:
@@ -120,12 +134,9 @@ if sys.platform == "win32":
                     size = wintypes.DWORD(1024)
                     buf = ctypes.create_unicode_buffer(1024)
                     if _kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
-                        name = os.path.basename(buf.value)
+                        name = buf.value
                 finally:
                     _kernel32.CloseHandle(h)
-            if len(self._exe_cache) > 512:
-                self._exe_cache.clear()
-            self._exe_cache[pid] = name
             return name
 
         def sample(self, ts: int) -> Sample | None:
@@ -138,4 +149,8 @@ if sys.platform == "win32":
             _user32.GetWindowTextW(hwnd, buf, n + 1)
             pid = wintypes.DWORD()
             _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            return Sample(ts, self._exe(pid.value), buf.value, idle)
+            image = self._image(pid.value)
+            route = desktop_route(self._codex_dir) if is_codex_desktop(image) else None
+            if hwnd != _user32.GetForegroundWindow():
+                return None  # focus changed while looking up this window
+            return Sample(ts, ntpath.basename(image), buf.value, idle, route)

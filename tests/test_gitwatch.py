@@ -93,3 +93,30 @@ def test_git_failure_does_not_raise(conn, tmp_path: Path, monkeypatch) -> None:
 def test_long_summary_cut() -> None:
     assert len(gitwatch.first_line("x" * 1000)) == gitwatch.SUMMARY_MAX
     assert gitwatch.first_line("a\nb") == "a"
+
+
+def test_stale_project_not_scanned(conn, make_repo) -> None:
+    """A project untouched for over a month (old first_seen_at, no recent event) is out
+    of scope: poll must not report any events for it, however stale the root is."""
+    repo = make_repo("r")
+    project_for(conn, repo)
+    stale = store.now_ms() - gitwatch.ACTIVE_WINDOW_MS - 1
+    with conn:
+        conn.execute("UPDATE projects SET first_seen_at = ? WHERE root_path = ?", (stale, str(repo)))
+    assert gitwatch.GitWatcher(conn, since_ms=0).poll(now=store.now_ms()) == 0
+    assert conn.execute("SELECT COUNT(*) FROM project_events").fetchone()[0] == 0
+
+
+@requires_git
+def test_recent_event_keeps_old_project_in_scope(conn, make_repo) -> None:
+    """An old first_seen_at does not drop a project out of scope once it has a recent
+    event — the window tracks recent activity, not recent discovery."""
+    repo = make_repo("r")
+    p = project_for(conn, repo)
+    stale = store.now_ms() - gitwatch.ACTIVE_WINDOW_MS - 1
+    with conn:
+        conn.execute("UPDATE projects SET first_seen_at = ? WHERE id = ?", (stale, p.id))
+        conn.execute("INSERT INTO project_events (project_id, ts, kind, summary) "
+                     "VALUES (?, ?, 'dirty', '0')", (p.id, store.now_ms() - 1000))
+    assert gitwatch.GitWatcher(conn, since_ms=0).poll(now=store.now_ms()) > 0
+    assert events(conn, "commit")

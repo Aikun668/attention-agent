@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import socket
+import sqlite3
 import threading
 from collections.abc import Callable
 from http import HTTPStatus
@@ -23,7 +24,7 @@ from importlib import resources
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from attn import live, paths, store
+from attn import live, paths, store, today
 from attn.api import ws
 from attn.api.hub import StateHub
 from attn.rules import config as rules_config
@@ -78,7 +79,18 @@ class Api:
         state["foreground"] = live.read_sample()
         state["collect"] = live.read_collect()
         state["paused"] = paths.is_paused()
+        if state["foreground"]:
+            with _conn(self.db, read_only=True) as conn:
+                live.describe_focus(conn, state, self.clock())
+        else:
+            state["recent_focus"] = []
         return state
+
+    def today(self) -> dict:
+        now = self.clock()
+        with _conn(self.db, read_only=True) as c:
+            c.execute("BEGIN")
+            return today.summary(c, now, live.current_visit(now, paths.is_paused()))
 
     def alerts(self, since: int) -> list[dict]:
         with _conn(self.db, read_only=True) as c:
@@ -273,6 +285,15 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 if opcode == ws.OP_PING:
                     send(ws.encode(ws.OP_PONG, data))
+                elif opcode == ws.OP_TEXT and data == b"today":
+                    # Only an open island requests history. Do not add a full
+                    # day's chart to every state push or to other subscribers.
+                    try:
+                        chart = self.api.today()
+                    except sqlite3.Error:
+                        log.exception("Could not read today's activity")
+                        chart = None
+                    send(ws.text(json.dumps({"type": "today", "data": chart}, ensure_ascii=False)))
         except (EOFError, OSError, ws.ProtocolError, ValueError):
             pass
         finally:

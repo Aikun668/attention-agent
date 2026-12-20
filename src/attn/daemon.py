@@ -31,11 +31,13 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import IO, Protocol
 
 from attn import collect, control, live, paths, store
 from attn.api.hub import StateHub
+from attn.codex_state import DesktopRoute
 from attn.rules.engine import Engine
 from attn.foreground import Sample
 from attn.segments import SegmentBuilder
@@ -128,20 +130,54 @@ class SamplerWorker:
         self._builder = SegmentBuilder(conn)
         self._ticks = 0
         self._paused = False
+        self._last_route: DesktopRoute | None = None
+        self._away = False
+        self._pending: Sample | None = None
+
+    def _sample_with_route_check(self, now: int) -> Sample | None:
+        """The desktop can still report the previous route on regaining focus.
+
+        On a return to the same ID, withhold one sample. If the next sample
+        agrees, keep the original entry time. Never delay in-app switches.
+        """
+        sample = self._sampler.sample(now)
+        route = sample.codex if sample else None
+        if self._pending is not None:
+            prev, self._pending = self._pending, None
+            if prev.codex == route and 0 < now - prev.ts <= 2_000:
+                self._builder.add(prev)
+        if not route:
+            self._away = True
+        else:
+            if self._away and route.session_id and route == self._last_route:
+                self._builder.flush(now)
+                self._pending = sample
+                sample = replace(sample, codex=DesktopRoute("route_checking"))
+            self._last_route = route
+            self._away = False
+        return sample
 
     def tick(self, paused: bool, now: int) -> None:
         if paused:
             if not self._paused:
                 self._builder.flush(now)
+                self._pending = self._last_route = None
+                self._away = False
                 self._paused = True
             self._publish(live.sample_snapshot(now, None, None, True, self._threshold()))
             return
         self._paused = False
         if self._ticks % REFRESH_EVERY == 0:
             self._builder.matcher.refresh()
-        sample = self._sampler.sample(now)
-        match = self._builder.add(sample)
-        self._publish(live.sample_snapshot(now, sample, match, False, self._threshold()))
+        sample = self._sample_with_route_check(now)
+        match = (self._builder.matcher.match(sample) if self._pending else self._builder.add(sample))
+        target = match
+        if sample and match and match.kind == "idle":
+            target = self._builder.matcher.identify(sample)
+        snap = live.sample_snapshot(now, sample, target, False, self._threshold())
+        snap["kind"] = match.kind if match else None
+        snap["since"] = self._builder.started_at if match else None
+        self._publish(snap)
         self._ticks += 1
         if self._ticks % CHECKPOINT_EVERY == 0:
             self._builder.checkpoint()
@@ -183,7 +219,8 @@ class RulesWorker:
         self._hub = hub
 
     def tick(self, paused: bool, now: int) -> None:
-        state = self._engine.tick(now)
+        current = live.current_visit(now, paused)
+        state = self._engine.tick(now, current_visit=current, paused=paused)
         state["paused"] = paused
         self._hub.publish(state, self._engine.recent_triggers())
 

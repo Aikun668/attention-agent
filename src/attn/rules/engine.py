@@ -26,6 +26,7 @@ from attn.rules import facts as facts_mod
 from attn.rules import signals as sg
 from attn.rules.config import RulesConfig
 from attn.rules.facts import Facts
+from attn.rules.pa import PersonalAttention
 
 LOG_SIZE = 50
 ALERT_SHOW_MS = 15_000  # how long a level-2 alert stays "current" for the island
@@ -49,6 +50,9 @@ def session_label(f: Facts, sid: str) -> str:
     if s is None:
         return sid[:8]
     if s.title:
+        # Use the same sidebar name as the island (6f395a1).
+        if s.tool == "codex":
+            return s.title
         return s.title if len(s.title) <= 16 else s.title[:15] + "…"
     project = f.projects.get(s.project_id) if s.project_id is not None else None
     return f"{project or s.tool} · {sid[:6]}"
@@ -70,10 +74,11 @@ class Engine:
         self._last_alert: dict[str, int] = {}
         self._too_many = False
         self._ticks = 0
+        self._pa = PersonalAttention()
 
     # ------------------------------------------------------------ public
 
-    def tick(self, now: int) -> dict:
+    def tick(self, now: int, *, current_visit: sg.Seg | None = None, paused: bool = False) -> dict:
         cfg = self._load_config()
         f = facts_mod.load(self._conn, now, cfg)
         lines = sg.active_lines(f.msgs, f.turns, f.segs, now, cfg)
@@ -84,7 +89,11 @@ class Engine:
         for t in triggers:
             self._fire(t, now, cfg, len(lines), f.muted_until, first)
         color = sg.capsule_color(len(lines), rr.active, cfg)
-        return self._state(f, cfg, lines, rr, color, now)
+        state = self._state(f, cfg, lines, rr, color, now)
+        visits = f.segs if current_visit is None else [*f.segs, current_visit]
+        state["pa_alert"] = self._pa.tick(f.msgs, visits, now, f.muted_until, paused)
+        state["pa_warm"] = self._pa.warm
+        return state
 
     def recent_triggers(self) -> list[dict]:
         return list(reversed(self._log))

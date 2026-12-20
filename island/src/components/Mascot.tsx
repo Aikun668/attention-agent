@@ -1,56 +1,9 @@
-import { motion } from "motion/react";
-
-interface MascotProps {
-  busy: boolean;
-  size?: number;
-}
-
-const BODY_VARIANTS = {
-  idle: {
-    scale: [1, 1.06, 1],
-    rotate: 0,
-    transition: { duration: 2.6, repeat: Infinity, ease: "easeInOut" as const },
-  },
-  busy: {
-    scale: [1, 1.1, 0.96, 1],
-    rotate: [0, -4, 4, 0],
-    transition: { duration: 1.1, repeat: Infinity, ease: "easeInOut" as const },
-  },
-};
-
-/** An original rounded mascot — not a copy of any third-party character art — that
- * breathes gently at idle and perks up (faster pulse + a little orbiting spark) while busy. */
-export function Mascot({ busy, size = 26 }: MascotProps) {
+/** Silhouette of the pixel companion in island素材; keep all four feet square. */
+export function Mascot() {
   return (
-    <svg width={size} height={size} viewBox="0 0 28 28" style={{ overflow: "visible" }}>
-      <motion.g
-        animate={busy ? "busy" : "idle"}
-        variants={BODY_VARIANTS}
-        style={{ transformOrigin: "14px 14px" }}
-      >
-        <rect x={3} y={3} width={22} height={22} rx={9} fill="#ff8a3d" />
-        <circle cx={10.5} cy={13} r={1.6} fill="#2a1400" />
-        <circle cx={17.5} cy={13} r={1.6} fill="#2a1400" />
-        <motion.path
-          d={busy ? "M10 18 Q14 22 18 18" : "M10.5 17.5 Q14 19.5 17.5 17.5"}
-          stroke="#2a1400"
-          strokeWidth={1.6}
-          strokeLinecap="round"
-          fill="none"
-          animate={{ d: busy ? "M10 18 Q14 22 18 18" : "M10.5 17.5 Q14 19.5 17.5 17.5" }}
-          transition={{ duration: 0.3 }}
-        />
-      </motion.g>
-      {busy && (
-        <motion.circle
-          cx={23}
-          cy={6}
-          r={2}
-          fill="#ffd9a8"
-          animate={{ opacity: [0.25, 1, 0.25] }}
-          transition={{ duration: 0.9, repeat: Infinity }}
-        />
-      )}
+    <svg className="mascot" viewBox="0 0 60 35" aria-hidden="true">
+      <path fill="currentColor" d="M9 0h42v10h9v10h-9v7h-5v8h-3v-8h-5v8h-3v-8H24v8h-3v-8h-5v8h-3v-8H9v-7H0V10h9Z" />
+      <path fill="#211912" d="M19 7h3v8h-3zM38 7h3v8h-3z" />
     </svg>
   );
 }

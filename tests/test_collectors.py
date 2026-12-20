@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -373,16 +374,61 @@ class TestCodex:
         assert conn.execute("select title from sessions where id='c1'").fetchone()[0] == "Codex title"
 
     def test_read_thread_titles_only_metadata(self, tmp_path: Path):
-        import sqlite3
         d = tmp_path / "codex"
         d.mkdir()
         db = sqlite3.connect(d / "state_5.sqlite")
         db.execute("create table threads (id text, title text, name text, first_user_message text, preview text)")
         db.execute("insert into threads values ('a', 'T-a', NULL, ?, ?)", (SECRET, SECRET))
         db.execute("insert into threads values ('b', NULL, 'N-b', ?, ?)", (SECRET, SECRET))
+        db.execute("insert into threads values ('c', ?, '整理 PPT 附图', ?, ?)",
+                   ("\\\n&#x20; ▎ 请参照附图", SECRET, SECRET))
+        db.execute("insert into threads values ('d', '备用标题', '   ', ?, ?)", (SECRET, SECRET))
+        db.execute("insert into threads values ('e', '&#x20; ▎ 请参照附图', NULL, ?, ?)", (SECRET, SECRET))
+        db.execute("insert into threads values ('f', ?, NULL, ?, ?)", ("长消息" * 60, SECRET, SECRET))
         db.commit()
         db.close()
-        assert codex.read_thread_titles(d) == {"a": "T-a", "b": "N-b"}
+        assert codex.read_thread_titles(d) == {
+            "a": "T-a", "b": "N-b", "c": "整理 PPT 附图", "d": "备用标题", "e": None, "f": None,
+        }
+
+    @pytest.mark.parametrize("column", ["name", "title"])
+    def test_single_title_column(self, tmp_path: Path, column: str):
+        with sqlite3.connect(tmp_path / "state_5.sqlite") as db:
+            db.execute(f"create table threads (id text, {column} text)")
+            db.execute("insert into threads values ('a', '演示文稿')")
+        db.close()
+        assert codex.read_thread_titles(tmp_path) == {"a": "演示文稿"}
+
+    def test_sidebar_rename_replaces_prompt_without_new_turn(self, conn, tmp_path: Path, work):
+        from attn.rules.engine import Engine
+
+        write_lines(self.rollout(tmp_path), [meta(str(work)), started(10_000, "t1")])
+        d = tmp_path / "codex"
+        raw = "\\\n&#x20; ▎ 请参照附图"
+        with sqlite3.connect(d / "state_5.sqlite") as db:
+            db.execute("create table threads (id text, name text, title text)")
+            db.execute("insert into threads values ('c1', NULL, ?)", (raw,))
+            db.execute("insert into threads values ('c2', '另一条对话', ?)", (raw,))
+        collector = self.collector(conn, tmp_path)
+        collector.poll()
+        conn.execute("update sessions set title=? where id='c1'", (raw,))
+        conn.commit()
+        collector.refresh_titles()
+        engine = Engine(conn)
+        assert engine.tick(11_000)["lines"][0]["label"] == "proj · c1"
+        for name in ("处理 PPT 附图", "整理 PPT 附图并逐页核对最后一版演示文稿"):
+            with db:
+                db.execute("update threads set name=? where id='c1'", (name,))
+            write_lines(d / "session_index.jsonl", [{"id": "c1", "thread_name": name}])
+            collector.poll()
+            line, = engine.tick(12_000)["lines"]
+            assert (line["session_id"], line["label"]) == ("c1", name)
+        db.close()
+        assert collector.refresh_titles() == 0
+        (d / "state_5.sqlite").unlink()
+        assert collector.refresh_titles() == 0
+        assert engine.tick(13_000)["lines"][0]["label"] == name
+        assert turns(conn, "c1") == [(10_000, None, None)]
 
     def test_no_backfill_skips_existing_files_but_reads_meta(self, conn, tmp_path: Path):
         f = self.rollout(tmp_path)

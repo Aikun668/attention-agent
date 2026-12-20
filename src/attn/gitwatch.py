@@ -1,7 +1,11 @@
 """Project events from git (技术方案 4, 验收 A5): commits and working-tree changes.
 
-attnd's collector calls GitWatcher.poll() about once a minute. For every normal
-project whose root is an existing directory:
+attnd's collector calls GitWatcher.poll() about once a minute. Scanned projects are
+normal projects that are either newly seen or have had a project_event, both within
+ACTIVE_WINDOW_MS; older or now-defunct roots (e.g. a one-off history import whose path
+sits on an unmounted drive or a stopped WSL distro) drop out of the scan entirely, so a
+slow or missing root is never even probed. Within that scope, for every root that is
+still an existing directory:
 
   commit  `git log --all --since` -> one row per commit hash (UNIQUE, so re-reading
           the same window is harmless); ts = committer time, summary = first line
@@ -27,6 +31,7 @@ log = logging.getLogger(__name__)
 SUMMARY_MAX = 200
 MAX_COMMITS = 200
 OVERLAP_MS = 2 * 60_000
+ACTIVE_WINDOW_MS = 30 * 24 * 60 * 60_000  # 近一个月没活跃的普通项目不再扫（2026-12-19 补充）
 _SEP = "\x1f"
 
 
@@ -53,15 +58,21 @@ class GitWatcher:
         self._default_since = since_ms
         self._dirty: dict[int, int] = {}
 
-    def _roots(self) -> list[tuple[int, str]]:
+    def _roots(self, now: int) -> list[tuple[int, str]]:
+        """Normal projects in scope: first seen recently, or with a recent event —
+        checked in SQL so a stale root's path is never even touched."""
+        cutoff = now - ACTIVE_WINDOW_MS
         rows = self._conn.execute(
-            "SELECT id, root_path FROM projects WHERE kind = 'normal' AND root_path IS NOT NULL")
+            "SELECT id, root_path FROM projects WHERE kind = 'normal' AND root_path IS NOT NULL "
+            "AND (first_seen_at >= ? OR EXISTS ("
+            "    SELECT 1 FROM project_events WHERE project_id = projects.id AND ts >= ?))",
+            (cutoff, cutoff))
         return [(r["id"], r["root_path"]) for r in rows if Path(r["root_path"]).is_dir()]
 
     def poll(self, now: int) -> int:
         """Record new events. Returns the number of rows written."""
         written = 0
-        for pid, root in self._roots():
+        for pid, root in self._roots(now):
             written += self._commits(pid, root, now) + self._worktree(pid, root, now)
         return written
 
